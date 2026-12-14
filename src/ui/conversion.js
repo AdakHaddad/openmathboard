@@ -1,124 +1,154 @@
-// OpenMathBoard — "Draw then choose" conversion popup
-import { getStrokes, getCamera } from '../core/state.js';
+// OpenMathBoard v3 — "Draw then choose" conversion popup (scene-based)
+import { getBoard, removeObject, addObject, getCamera } from '../core/scene.js';
 import {
-	detectLine, detectCircle,
-	getSmartShapeParams, simplifyStrokePoints, getBounds, generateCirclePoints
+  detectLine, detectCircle,
+  getSmartShapeParams, simplifyStrokePoints, getBounds, generateCirclePoints
 } from '../interaction/detection.js';
 import { redrawCanvas, invalidateCache } from '../canvas/renderer.js';
 import { saveToHistory } from '../core/history.js';
 import { t } from '../i18n/i18n.js';
+import { factories } from '../core/schema.js';
 
 let popupEl = null;
 let popupTimer = null;
+let pendingStroke = null;
 
 export function initConversionPopup() {
-	popupEl = document.getElementById('conversionPopup');
+  popupEl = document.getElementById('conversionPopup');
 }
 
 /**
  * After a freehand stroke ends, detect candidate shapes and show popup
+ * @param {Object} stroke - The freehand scene object that was just drawn
+ * @param {number} screenX - Screen X coordinate for popup positioning
+ * @param {number} screenY - Screen Y coordinate for popup positioning
  */
 export function showConversionPopup(stroke, screenX, screenY) {
-	if (!popupEl || !stroke || !stroke.points || stroke.points.length < 10) return;
+  if (!popupEl || !stroke || !stroke.points || stroke.points.length < 10) return;
 
-	const rawPoints = simplifyStrokePoints(stroke.points, Math.max(1.5, stroke.width * 0.5));
-	if (rawPoints.length < 10) return;
+  const rawPoints = simplifyStrokePoints(stroke.points, Math.max(1.5, stroke.width * 0.5));
+  if (rawPoints.length < 10) return;
 
-	const bounds = getBounds(rawPoints);
-	const diag = Math.max(1, Math.hypot(bounds.w, bounds.h));
-	if (diag < 12) return;
+  const bounds = getBounds(rawPoints);
+  const diag = Math.max(1, Math.hypot(bounds.w, bounds.h));
+  if (diag < 12) return;
 
-	// Use fixed moderate sensitivity (50)
-	const params = getSmartShapeParams(50);
+  // Use fixed moderate sensitivity (50)
+  const params = getSmartShapeParams(50);
 
-	const candidates = [];
+  const candidates = [];
 
-	const lineResult = detectLine(rawPoints, diag, stroke.width, params);
-	if (lineResult && lineResult.score >= params.acceptLine) {
-		candidates.push({ type: 'line', score: lineResult.score, data: lineResult });
-	}
+  const lineResult = detectLine(rawPoints, diag, stroke.width, params);
+  if (lineResult && lineResult.score >= params.acceptLine) {
+    candidates.push({ type: 'line', score: lineResult.score, data: lineResult });
+  }
 
-	const circleResult = detectCircle(rawPoints, diag, stroke.width, params);
-	if (circleResult && circleResult.score >= params.acceptCircle) {
-		candidates.push({ type: 'circle', score: circleResult.score, data: circleResult });
-	}
+  const circleResult = detectCircle(rawPoints, diag, stroke.width, params);
+  if (circleResult && circleResult.score >= params.acceptCircle) {
+    candidates.push({ type: 'circle', score: circleResult.score, data: circleResult });
+  }
 
-	if (candidates.length === 0) return;
+  // Also check for parabola
+  const parabolaResult = detectParabola(rawPoints, diag, stroke.width, params);
+  if (parabolaResult && parabolaResult.score >= (params.acceptParabola || 0.45)) {
+    candidates.push({ type: 'parabola', score: parabolaResult.score, data: parabolaResult });
+  }
 
-	candidates.sort((a, b) => b.score - a.score);
+  if (candidates.length === 0) return;
 
-	// Build popup content
-	const shapeLabels = {
-		line: t('shapeLine'),
-		circle: t('shapeCircle'),
-	};
+  candidates.sort((a, b) => b.score - a.score);
 
-	const shapeIcons = {
-		line: '📏',
-		circle: '⭕',
-	};
+  // Store the stroke for conversion
+  pendingStroke = stroke;
 
-	popupEl.innerHTML = candidates.map(c =>
-		`<button data-shape="${c.type}">${shapeIcons[c.type] || ''} ${shapeLabels[c.type] || c.type}</button>`
-	).join('');
+  // Build popup content
+  const shapeLabels = {
+    line: t('shapeLine'),
+    circle: t('shapeCircle'),
+    parabola: t('shapeParabola'),
+  };
 
-	// Position near stroke end
-	popupEl.style.left = Math.min(screenX + 10, window.innerWidth - 200) + 'px';
-	popupEl.style.top = Math.max(screenY - 40, 60) + 'px';
-	popupEl.classList.add('show');
+  const shapeIcons = {
+    line: '📏',
+    circle: '⭕',
+    parabola: '📈',
+  };
 
-	// Auto-dismiss after 3s
-	clearTimeout(popupTimer);
-	popupTimer = setTimeout(() => {
-		popupEl.classList.remove('show');
-	}, 3000);
+  popupEl.innerHTML = candidates.map(c =>
+    `<button data-shape="${c.type}">${shapeIcons[c.type] || ''} ${shapeLabels[c.type] || c.type}</button>`
+  ).join('') + `<button data-shape="keep">${t('shapeKeep')}</button>`;
 
-	// Handle clicks
-	popupEl.onclick = (e) => {
-		const btn = e.target.closest('button');
-		if (!btn) return;
+  // Position near stroke end
+  popupEl.style.left = Math.min(screenX + 10, window.innerWidth - 200) + 'px';
+  popupEl.style.top = Math.max(screenY - 40, 60) + 'px';
+  popupEl.classList.add('show');
 
-		const shapeType = btn.dataset.shape;
-		if (shapeType && shapeType !== 'keep') {
-			convertLastStroke(shapeType, candidates);
-		}
+  // Auto-dismiss after 3s
+  clearTimeout(popupTimer);
+  popupTimer = setTimeout(() => {
+    popupEl.classList.remove('show');
+    pendingStroke = null;
+  }, 3000);
 
-		popupEl.classList.remove('show');
-		clearTimeout(popupTimer);
-	};
+  // Handle clicks
+  popupEl.onclick = (e) => {
+    const btn = e.target.closest('button');
+    if (!btn) return;
+
+    const shapeType = btn.dataset.shape;
+    if (shapeType && shapeType !== 'keep') {
+      convertStroke(shapeType, candidates);
+    }
+
+    popupEl.classList.remove('show');
+    clearTimeout(popupTimer);
+    pendingStroke = null;
+  };
 }
 
-function convertLastStroke(shapeType, candidates) {
-	const strokes = getStrokes();
-	if (strokes.length === 0) return;
+function convertStroke(shapeType, candidates) {
+  if (!pendingStroke) return;
 
-	const lastIdx = strokes.length - 1;
-	const stroke = strokes[lastIdx];
-	const candidate = candidates.find(c => c.type === shapeType);
-	if (!candidate) return;
+  const board = getBoard();
+  const candidate = candidates.find(c => c.type === shapeType);
+  if (!candidate) return;
 
-	if (shapeType === 'line') {
-		const r = candidate.data;
-		strokes[lastIdx] = {
-			...stroke,
-			shape: { type: 'line', x1: r.p1.x, y1: r.p1.y, x2: r.p2.x, y2: r.p2.y },
-			points: [r.p1, r.p2]
-		};
-	} else if (shapeType === 'circle') {
-		const r = candidate.data;
-		strokes[lastIdx] = {
-			...stroke,
-			shape: { type: 'circle', cx: r.cx, cy: r.cy, r: r.r },
-			points: generateCirclePoints(r.cx, r.cy, r.r, 120)
-		};
-	}
+  // Remove the freehand stroke
+  removeObject(pendingStroke.id);
 
-	invalidateCache();
-	redrawCanvas();
-	saveToHistory();
+  // Create the new shape object
+  let newObj;
+  if (shapeType === 'line') {
+    const r = candidate.data;
+    newObj = factories.line(r.p1.x, r.p1.y, r.p2.x, r.p2.y);
+  } else if (shapeType === 'circle') {
+    const r = candidate.data;
+    newObj = factories.circle(r.cx, r.cy, r.r);
+  } else if (shapeType === 'parabola') {
+    const r = candidate.data;
+    // Convert parabola fit to vertex form
+    const h = -r.b / (2 * r.a) + r.origin;
+    const k = r.c - r.b * r.b / (4 * r.a);
+    const xMin = r.tMin;
+    const xMax = r.tMax;
+    newObj = factories.parabola(h, k, r.a, xMin, xMax);
+  }
+
+  if (newObj) {
+    // Copy style from original stroke
+    newObj.color = pendingStroke.color;
+    newObj.width = pendingStroke.width;
+    newObj.dash = pendingStroke.dash;
+
+    addObject(newObj);
+    invalidateCache();
+    redrawCanvas();
+    saveToHistory();
+  }
 }
 
 export function hideConversionPopup() {
-	if (popupEl) popupEl.classList.remove('show');
-	clearTimeout(popupTimer);
+  if (popupEl) popupEl.classList.remove('show');
+  clearTimeout(popupTimer);
+  pendingStroke = null;
 }

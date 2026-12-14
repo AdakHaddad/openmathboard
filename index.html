@@ -234,6 +234,29 @@
           <line x1="12" y1="15" x2="12" y2="3"/>
         </svg>
       </button>
+      <button id="saveBoardBtn" class="toolbar-btn desktop-only" data-i18n-title="saveBoard" title="Save Board">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+          <polyline points="14 2 14 8 20 8"/>
+          <line x1="12" y1="18" x2="12" y2="12"/>
+          <line x1="9" y1="15" x2="15" y2="15"/>
+        </svg>
+      </button>
+      <button id="loadBoardBtn" class="toolbar-btn desktop-only" data-i18n-title="loadBoard" title="Load Board">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+          <polyline points="14 2 14 8 20 8"/>
+          <path d="M12 18V12M9 15h6"/>
+        </svg>
+      </button>
+      <button id="boardListBtn" class="toolbar-btn desktop-only" data-i18n-title="boardListTitle" title="Boards">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <rect x="3" y="3" width="7" height="7" rx="1"/>
+          <rect x="14" y="3" width="7" height="7" rx="1"/>
+          <rect x="3" y="14" width="7" height="7" rx="1"/>
+          <rect x="14" y="14" width="7" height="7" rx="1"/>
+        </svg>
+      </button>
       <div class="toolbar-divider desktop-only"></div>
       <!-- Language Switcher (desktop) -->
       <div class="lang-picker desktop-only">
@@ -288,6 +311,32 @@
               <line x1="12" y1="15" x2="12" y2="3"/>
             </svg>
             <span data-i18n="saveImage">Save Image</span>
+          </button>
+          <button class="menu-option" data-action="saveBoard">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+              <polyline points="14 2 14 8 20 8"/>
+              <line x1="12" y1="18" x2="12" y2="12"/>
+              <line x1="9" y1="15" x2="15" y2="15"/>
+            </svg>
+            <span data-i18n="saveBoard">Save Board</span>
+          </button>
+          <button class="menu-option" data-action="loadBoard">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+              <polyline points="14 2 14 8 20 8"/>
+              <path d="M12 18V12M9 15h6"/>
+            </svg>
+            <span data-i18n="loadBoard">Load Board</span>
+          </button>
+          <button class="menu-option" data-action="boardList">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <rect x="3" y="3" width="7" height="7" rx="1"/>
+              <rect x="14" y="3" width="7" height="7" rx="1"/>
+              <rect x="3" y="14" width="7" height="7" rx="1"/>
+              <rect x="14" y="14" width="7" height="7" rx="1"/>
+            </svg>
+            <span data-i18n="boardListTitle">Boards</span>
           </button>
           <div class="menu-divider"></div>
           <button class="menu-option" data-action="language-toggle">
@@ -371,6 +420,7 @@
 
   <!-- Hidden file input -->
   <input type="file" id="fileInput" accept="image/*" style="display: none">
+  <input type="file" id="boardFileInput" accept=".openmathboard,application/json" style="display: none">
 
   <!-- Status toast -->
   <div class="toast" id="toast"></div>

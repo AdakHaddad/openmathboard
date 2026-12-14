@@ -1,226 +1,210 @@
-// OpenMathBoard — Select Tool
+// OpenMathBoard v3 — Select Tool (scene-based)
 // Owns selection rect, click-to-select, drag-move, and anchor editing.
-// Delegates math to selection.js and anchors.js — only owns the pointer routing.
 
 import {
-	getStrokes,
-	getSelectedStrokes, setSelectedStrokes,
-	getSelectionRect, setSelectionRect,
-	getIsSelecting, setIsSelecting,
-	getIsDraggingSelection, setIsDraggingSelection,
-	getDragStartPos, setDragStartPos,
-	getIsDraggingAnchor, setIsDraggingAnchor,
-	getDraggingAnchorInfo, setDraggingAnchorInfo,
-	getCamera
-} from '../core/state.js';
-import { redrawCanvas, getStrokeBounds } from '../canvas/renderer.js';
-import {
-	findStrokeAtPoint, findStrokesInRect,
-	moveSelectedStrokes, updateSelectionCursor
-} from './selection.js';
+  getBoard, getSelectedObjectIds, setSelectedObjectIds,
+  getIsSelecting, setIsSelecting,
+  getSelectionRect, setSelectionRect,
+  getIsDraggingSelection, setIsDraggingSelection,
+  getDragStartPos, setDragStartPos,
+  getIsDraggingAnchor, setIsDraggingAnchor,
+  getDraggingAnchorInfo, setDraggingAnchorInfo,
+  getObjectById, updateObject,
+  findAnchorAtPoint,
+} from '../core/scene.js';
+import { redrawCanvas } from '../canvas/renderer.js';
+import { findObjectAtPoint, findObjectsInRect, moveSelectedObjects, updateSelectionCursor } from './selection.js';
 import { saveToHistory } from '../core/history.js';
 import { updatePropertyPanel } from '../ui/property-panel.js';
-import { findAnchorAtPoint, onAnchorDrag } from '../canvas/anchors.js';
+import { onAnchorDrag, getObjectBounds } from '../core/schema.js';
 
 // ============ Render loop ============
 let renderLoopActive = false;
 
 function startRenderLoop() {
-	if (renderLoopActive) return;
-	renderLoopActive = true;
-	renderLoopTick();
+  if (renderLoopActive) return;
+  renderLoopActive = true;
+  renderLoopTick();
 }
 
 function stopRenderLoop() {
-	renderLoopActive = false;
+  renderLoopActive = false;
 }
 
 function renderLoopTick() {
-	if (!renderLoopActive) return;
-	requestAnimationFrame(() => {
-		// Anchor and selection drags mutate committed geometry. Repaint the scene
-		// as well as the overlay so the shape itself follows the handle live.
-		redrawCanvas();
-		if (renderLoopActive) renderLoopTick();
-	});
+  if (!renderLoopActive) return;
+  requestAnimationFrame(() => {
+    redrawCanvas();
+    if (renderLoopActive) renderLoopTick();
+  });
 }
 
 // ============ Select tool handlers ============
 
 export function onSelectPointerDown(pos) {
-	// Pointer events reaching the canvas are outside any image (selected images
-	// sit above it in Select mode), so clear their DOM selection first.
-	document.querySelectorAll('.imported-image.selected').forEach(image => image.classList.remove('selected'));
-	const selected = getSelectedStrokes();
-	const strokes = getStrokes();
-	const camera = getCamera();
+  // Clear any selected images (legacy DOM state)
+  document.querySelectorAll('.imported-image.selected').forEach(image => image.classList.remove('selected'));
 
-	// 1. Anchor hit
-	if (selected.length > 0) {
-		for (const idx of selected) {
-			const stroke = strokes[idx];
-			if (!stroke) continue;
-			const anchor = findAnchorAtPoint(stroke, pos, camera);
-			if (anchor) {
-				setIsDraggingAnchor(true);
-				const info = { strokeIdx: idx, anchorId: anchor.id };
-				if (stroke.shape && ['sine', 'cosine'].includes(stroke.shape.type) && anchor.id === 'period') {
-					info.savedPeriod = (2 * Math.PI) / Math.abs(stroke.shape.B || 0.01);
-					info.periodDragStartX = anchor.x;
-					info.cameraZoom = camera.zoom;
-				}
-				if (stroke.shape && stroke.shape.type === 'parabola' && anchor.id === 'vertical-scale') {
-					const s = stroke.shape;
-					info.savedEndpointYLeft = s.a * (s.xMin - s.h) ** 2 + s.k;
-					info.savedEndpointYRight = s.a * (s.xMax - s.h) ** 2 + s.k;
-				}
-				setDraggingAnchorInfo(info);
-				setDragStartPos(pos);
-				startRenderLoop();
-				return;
-			}
-		}
-	}
+  const selectedIds = getSelectedObjectIds();
+  const board = getBoard();
+  const camera = board.camera;
 
-	// 2. Selection bounds hit → drag
-	if (selected.length > 0) {
-		const PADDING = 6;
-		const insideBounds = selected.some(idx => {
-			const stroke = strokes[idx];
-			const bounds = getStrokeBounds(stroke);
-			if (!bounds) return false;
-			let testX = pos.x, testY = pos.y;
-			const rotation = (stroke.shape && stroke.shape.rotation) || stroke.rotation || 0;
-			if (rotation !== 0) {
-				const cx = (bounds.minX + bounds.maxX) / 2;
-				const cy = (bounds.minY + bounds.maxY) / 2;
-				const cos = Math.cos(-rotation);
-				const sin = Math.sin(-rotation);
-				const dx = pos.x - cx, dy = pos.y - cy;
-				testX = cx + dx * cos - dy * sin;
-				testY = cy + dx * sin + dy * cos;
-			}
-			return testX >= bounds.minX - PADDING / camera.zoom &&
-			       testX <= bounds.maxX + PADDING / camera.zoom &&
-			       testY >= bounds.minY - PADDING / camera.zoom &&
-			       testY <= bounds.maxY + PADDING / camera.zoom;
-		});
-		if (insideBounds) {
-			setIsDraggingSelection(true);
-			setDragStartPos(pos);
-			startRenderLoop();
-			return;
-		}
-	}
+  // 1. Anchor hit (highest priority)
+  if (selectedIds.length > 0) {
+    for (const id of selectedIds) {
+      const anchorHit = findAnchorAtPoint(pos.x, pos.y);
+      if (anchorHit && anchorHit.objectId === id) {
+        setIsDraggingAnchor(true);
+        setDraggingAnchorInfo({ objectId: id, anchorId: anchorHit.anchor.id });
+        setDragStartPos(pos);
+        startRenderLoop();
+        return;
+      }
+    }
+  }
 
-	// 3. Click on stroke → select
-	const clickedStrokeIdx = findStrokeAtPoint(pos);
-	if (clickedStrokeIdx !== -1) {
-		setSelectedStrokes([clickedStrokeIdx]);
-		setDragStartPos(pos);
-		setIsDraggingSelection(true);
-		updateSelectionCursor();
-		updatePropertyPanel();
-		redrawCanvas();
-		startRenderLoop();
-		return;
-	}
+  // 2. Selection bounds hit → drag
+  if (selectedIds.length > 0) {
+    const PADDING = 6;
+    const insideBounds = selectedIds.some(id => {
+      const obj = getObjectById(id);
+      if (!obj) return false;
+      const bounds = getObjectBounds(obj);
+      if (!bounds) return false;
+      let testX = pos.x, testY = pos.y;
+      const rotation = obj.rotation || 0;
+      if (rotation !== 0) {
+        const cx = bounds.x + bounds.width / 2;
+        const cy = bounds.y + bounds.height / 2;
+        const cos = Math.cos(-rotation);
+        const sin = Math.sin(-rotation);
+        const dx = pos.x - cx, dy = pos.y - cy;
+        testX = cx + dx * cos - dy * sin;
+        testY = cy + dx * sin + dy * cos;
+      }
+      return testX >= bounds.x - PADDING / camera.zoom &&
+             testX <= bounds.x + bounds.width + PADDING / camera.zoom &&
+             testY >= bounds.y - PADDING / camera.zoom &&
+             testY <= bounds.y + bounds.height + PADDING / camera.zoom;
+    });
+    if (insideBounds) {
+      setIsDraggingSelection(true);
+      setDragStartPos(pos);
+      startRenderLoop();
+      return;
+    }
+  }
 
-	// 4. Start rectangle selection
-	setSelectedStrokes([]);
-	setIsSelecting(true);
-	setSelectionRect({ x1: pos.screenX, y1: pos.screenY, x2: pos.screenX, y2: pos.screenY });
-	updateSelectionCursor();
-	updatePropertyPanel();
-	startRenderLoop();
+  // 3. Click on object → select
+  const clickedObj = findObjectAtPoint(pos.x, pos.y);
+  if (clickedObj) {
+    setSelectedObjectIds([clickedObj.id]);
+    setDragStartPos(pos);
+    setIsDraggingSelection(true);
+    updateSelectionCursor();
+    updatePropertyPanel();
+    redrawCanvas();
+    startRenderLoop();
+    return;
+  }
+
+  // 4. Start rectangle selection
+  setSelectedObjectIds([]);
+  setIsSelecting(true);
+  setSelectionRect({ x1: pos.screenX, y1: pos.screenY, x2: pos.screenX, y2: pos.screenY });
+  updateSelectionCursor();
+  updatePropertyPanel();
+  startRenderLoop();
 }
 
 export function onSelectPointerMove(pos) {
-	// Anchor drag
-	if (getIsDraggingAnchor() && getDraggingAnchorInfo()) {
-		const info = getDraggingAnchorInfo();
-		const strokes = getStrokes();
-		const stroke = strokes[info.strokeIdx];
-		if (stroke) {
-			onAnchorDrag(stroke, info.anchorId, pos, info);
-		}
-		return;
-	}
+  // Anchor drag
+  if (getIsDraggingAnchor()) {
+    const info = getDraggingAnchorInfo();
+    if (info) {
+      const obj = getObjectById(info.objectId);
+      if (obj) {
+        onAnchorDrag(obj, info.anchorId, pos.x, pos.y);
+      }
+    }
+    return;
+  }
 
-	// Selection drag
-	if (getIsDraggingSelection() && getDragStartPos()) {
-		const start = getDragStartPos();
-		const dx = pos.x - start.x;
-		const dy = pos.y - start.y;
-		moveSelectedStrokes(dx, dy);
-		setDragStartPos(pos);
-		return;
-	}
+  // Selection drag
+  if (getIsDraggingSelection() && getDragStartPos()) {
+    const start = getDragStartPos();
+    const dx = pos.x - start.x;
+    const dy = pos.y - start.y;
+    moveSelectedObjects(dx, dy);
+    setDragStartPos(pos);
+    return;
+  }
 
-	// Selection rect
-	if (getIsSelecting() && getSelectionRect()) {
-		const rect = getSelectionRect();
-		setSelectionRect({ ...rect, x2: pos.screenX, y2: pos.screenY });
-		return;
-	}
+  // Selection rect
+  if (getIsSelecting() && getSelectionRect()) {
+    const rect = getSelectionRect();
+    setSelectionRect({ ...rect, x2: pos.screenX, y2: pos.screenY });
+    return;
+  }
 }
 
 export function onSelectPointerUp(pos) {
-	if (getIsDraggingAnchor()) {
-		setIsDraggingAnchor(false);
-		setDraggingAnchorInfo(null);
-		stopRenderLoop();
-		saveToHistory();
-		redrawCanvas();
-		updatePropertyPanel();
-		return;
-	}
+  if (getIsDraggingAnchor()) {
+    setIsDraggingAnchor(false);
+    setDraggingAnchorInfo(null);
+    stopRenderLoop();
+    saveToHistory();
+    redrawCanvas();
+    updatePropertyPanel();
+    return;
+  }
 
-	if (getIsDraggingSelection()) {
-		setIsDraggingSelection(false);
-		setDragStartPos(null);
-		stopRenderLoop();
-		if (getSelectedStrokes().length > 0) {
-			saveToHistory();
-			redrawCanvas();
-		}
-		updatePropertyPanel();
-		return;
-	}
+  if (getIsDraggingSelection()) {
+    setIsDraggingSelection(false);
+    setDragStartPos(null);
+    stopRenderLoop();
+    if (getSelectedObjectIds().length > 0) {
+      saveToHistory();
+      redrawCanvas();
+    }
+    updatePropertyPanel();
+    return;
+  }
 
-	if (getIsSelecting() && getSelectionRect()) {
-		const rect = getSelectionRect();
-		const camera = getCamera();
-		const worldRect = {
-			x1: rect.x1 / camera.zoom + camera.x,
-			y1: rect.y1 / camera.zoom + camera.y,
-			x2: rect.x2 / camera.zoom + camera.x,
-			y2: rect.y2 / camera.zoom + camera.y
-		};
-		setSelectedStrokes(findStrokesInRect(worldRect));
-		setIsSelecting(false);
-		setSelectionRect(null);
-		updateSelectionCursor();
-		updatePropertyPanel();
-		stopRenderLoop();
-		redrawCanvas();
-		return;
-	}
+  if (getIsSelecting() && getSelectionRect()) {
+    const rect = getSelectionRect();
+    const camera = getBoard().camera;
+    const worldRect = {
+      x1: rect.x1 / camera.zoom + camera.x,
+      y1: rect.y1 / camera.zoom + camera.y,
+      x2: rect.x2 / camera.zoom + camera.x,
+      y2: rect.y2 / camera.zoom + camera.y
+    };
+    const found = findObjectsInRect(worldRect.x1, worldRect.y1, worldRect.x2 - worldRect.x1, worldRect.y2 - worldRect.y1);
+    setSelectedObjectIds(found.map(o => o.id));
+    setIsSelecting(false);
+    setSelectionRect(null);
+    updateSelectionCursor();
+    updatePropertyPanel();
+    stopRenderLoop();
+    redrawCanvas();
+    return;
+  }
 }
 
 export function onSelectCancel() {
-	if (getIsDraggingAnchor()) {
-		setIsDraggingAnchor(false);
-		setDraggingAnchorInfo(null);
-	}
-	if (getIsDraggingSelection()) {
-		setIsDraggingSelection(false);
-		setDragStartPos(null);
-	}
-	if (getIsSelecting()) {
-		setIsSelecting(false);
-		setSelectionRect(null);
-	}
-	stopRenderLoop();
-	redrawCanvas();
+  if (getIsDraggingAnchor()) {
+    setIsDraggingAnchor(false);
+    setDraggingAnchorInfo(null);
+  }
+  if (getIsDraggingSelection()) {
+    setIsDraggingSelection(false);
+    setDragStartPos(null);
+  }
+  if (getIsSelecting()) {
+    setIsSelecting(false);
+    setSelectionRect(null);
+  }
+  stopRenderLoop();
+  redrawCanvas();
 }

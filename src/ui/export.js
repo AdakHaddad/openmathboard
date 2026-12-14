@@ -1,6 +1,9 @@
 // OpenMathBoard — Export (copy to clipboard, save image)
-import { getStrokes, getCanvasRect, getDomRefs, getCamera } from '../core/state.js';
-import { renderFreehand, getDashPattern } from '../shapes/freehand.js';
+// Uses centralized renderer (PR-104) for consistent output across canvas/export/recording
+import { getCanvasRect, getDomRefs } from '../core/state.js';
+import { getBoard, getCamera } from '../core/scene.js';
+import { renderImageObjects } from './images.js';
+import { drawObject } from '../canvas/renderer.js';
 import { t } from '../i18n/i18n.js';
 import { showToast } from './toast.js';
 
@@ -83,7 +86,7 @@ export async function saveImage() {
 export async function getCanvasBlob() {
 	const canvasRect = getCanvasRect();
 	const refs = getDomRefs();
-	const strokes = getStrokes();
+	const board = getBoard();
 	const camera = getCamera();
 
 	const tempCanvas = document.createElement('canvas');
@@ -97,68 +100,18 @@ export async function getCanvasBlob() {
 	tempCtx.fillStyle = '#ffffff';
 	tempCtx.fillRect(0, 0, canvasRect.width, canvasRect.height);
 
-	// Draw imported images
-	if (refs.imagesLayer) {
-		const images = refs.imagesLayer.querySelectorAll('.imported-image');
-		for (const wrapper of images) {
-			const img = wrapper.querySelector('img');
-			const left = wrapper.offsetLeft;
-			const top = wrapper.offsetTop;
-			const width = wrapper.offsetWidth;
-			const height = img.offsetHeight;
-			tempCtx.drawImage(img, left, top, width, height);
-		}
-	}
-
-	// Apply camera transform
+	// Apply camera transform - use centralized renderer logic
 	tempCtx.save();
 	tempCtx.translate(-camera.x * camera.zoom, -camera.y * camera.zoom);
 	tempCtx.scale(camera.zoom, camera.zoom);
 
-	// Draw strokes
-	for (const stroke of strokes) {
-		if (!stroke || !stroke.points || stroke.points.length < 2) continue;
-
-		tempCtx.strokeStyle = stroke.color;
-		tempCtx.lineWidth = stroke.width;
-		tempCtx.lineCap = 'round';
-		tempCtx.lineJoin = 'round';
-
-		if (stroke.dash) {
-			tempCtx.setLineDash(getDashPattern(stroke.width));
-		} else {
-			tempCtx.setLineDash([]);
-		}
-
-		if (stroke.shape && stroke.shape.type === 'line') {
-			tempCtx.beginPath();
-			tempCtx.moveTo(stroke.shape.x1, stroke.shape.y1);
-			tempCtx.lineTo(stroke.shape.x2, stroke.shape.y2);
-			tempCtx.stroke();
-			continue;
-		}
-
-		if (stroke.shape && stroke.shape.type === 'circle') {
-			tempCtx.beginPath();
-			tempCtx.arc(stroke.shape.cx, stroke.shape.cy, stroke.shape.r, 0, Math.PI * 2);
-			tempCtx.stroke();
-			continue;
-		}
-
-		if (stroke.shape && stroke.shape.type === 'parabola') {
-			tempCtx.beginPath();
-			const points = stroke.points;
-			tempCtx.moveTo(points[0].x, points[0].y);
-			for (let i = 1; i < points.length; i++) {
-				tempCtx.lineTo(points[i].x, points[i].y);
-			}
-			tempCtx.stroke();
-			continue;
-		}
-
-		// Freehand
-		renderFreehand(tempCtx, stroke);
+	// Draw all scene objects using centralized renderer
+	for (const obj of board.objects) {
+		drawObject(tempCtx, obj, camera);
 	}
+
+	// Render images using centralized image renderer
+	renderImageObjects(tempCtx, camera);
 
 	tempCtx.restore();
 

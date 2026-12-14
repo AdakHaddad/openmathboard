@@ -40,3 +40,17 @@ export async function waitForCanvas(page) {
 	// Small delay for DOMContentLoaded to fire and canvas to initialize
 	await page.waitForTimeout(500);
 }
+
+/**
+ * Wait for app initialization to complete (toolbar listeners attached, etc.)
+ */
+export async function waitForAppInit(page) {
+	await page.evaluate(() => {
+		// Wait for the toolbar initialization promise if available
+		if (window.toolbarInitPromise) {
+			return window.toolbarInitPromise;
+		}
+		// Fallback: wait for a few frames
+		return new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+	});
+}

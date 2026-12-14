@@ -1,412 +1,377 @@
-// OpenMathBoard — Canvas renderer with shape registry
+// OpenMathBoard v3 — Unified Canvas Renderer (PR-104)
+// Single renderer produces matching output for canvas/export/recording
 import {
-	getStrokes, getSelectedStrokes, getIsSelecting, getSelectionRect,
-	getCanvasRect, getCtx, getCamera, setInvalidateCacheFn,
-	getLiveCtx, getCurrentStroke
-} from '../core/state.js';
+  getBoard, getSelectedObjectIds, getObjectById,
+  getCamera, getCanvasRect, getCtx, getLiveCtx, setInvalidateCacheFn
+} from '../core/scene.js';
 import { perfSceneRedraw } from '../core/perf.js';
 import { renderFreehand, getDashPattern } from '../shapes/freehand.js';
 import { renderLine } from '../shapes/line.js';
 import { renderCircle } from '../shapes/circle.js';
 import { renderEllipse } from '../shapes/ellipse.js';
-import { renderParabola, isPointNearParabola } from '../shapes/parabola.js';
-import { renderSine, isPointNearSine } from '../shapes/sine.js';
+import { renderParabola } from '../shapes/parabola.js';
+import { renderSine } from '../shapes/sine.js';
 import { renderArrow } from '../shapes/arrow.js';
 import { renderAxes } from '../shapes/axes.js';
-import { renderHyperbola, isPointNearHyperbola } from '../shapes/hyperbola.js';
-import { renderSquare } from '../shapes/square.js';
-import { renderRectangle } from '../shapes/rectangle.js';
-import { renderTriangle } from '../shapes/triangle.js';
 import { renderAnchors } from './anchors.js';
-import { pointToSegmentDistance, pointToPolylineDistance, getBounds } from '../interaction/detection.js';
+import { renderImageObjects } from '../ui/images.js';
+import { getObjectBounds as getObjectBoundsSchema, isPointNearObject as isPointNearObjectSchema } from '../core/schema.js';
 
 // Shape renderer registry
 const RENDERERS = {
-	line: renderLine,
-	circle: renderCircle,
-	ellipse: renderEllipse,
-	parabola: renderParabola,
-	sine: renderSine,
-	cosine: renderSine, // Same renderer handles both
-	arrow: renderArrow,
-	axes: renderAxes,
-	square: renderSquare,
-	rectangle: renderRectangle,
-	triangle: renderTriangle,
-	hyperbola: renderHyperbola,
+  freehand: renderFreehand,
+  line: renderLine,
+  circle: renderCircle,
+  ellipse: renderEllipse,
+  parabola: renderParabola,
+  sine: renderSine,
+  cosine: renderSine,
+  arrow: renderArrow,
+  axes: renderAxes,
 };
 
 // Dirty flag for performance
 let dirty = true;
-
 export function markDirty() { dirty = true; }
 
-// ============ Offscreen cache for committed strokes ============
+// ============ Offscreen cache for committed objects ============
 let offscreenCanvas = null;
 let offscreenCtx = null;
 let cacheValid = false;
 let cachedCamera = { x: 0, y: 0, zoom: 1 };
-let cachedStrokesLength = 0;
+let cachedObjectsLength = 0;
 
 export function invalidateCache() { cacheValid = false; }
 
-// Register with state so setStrokes() auto-invalidates
+// Register with scene so addObject() auto-invalidates
 setInvalidateCacheFn(invalidateCache);
 
 function ensureOffscreen(width, height) {
-	if (typeof OffscreenCanvas === 'undefined') return false;
-	const dpr = window.devicePixelRatio || 1;
-	const pw = Math.round(width * dpr);
-	const ph = Math.round(height * dpr);
-	if (!offscreenCanvas || offscreenCanvas.width !== pw || offscreenCanvas.height !== ph) {
-		offscreenCanvas = new OffscreenCanvas(pw, ph);
-		offscreenCtx = offscreenCanvas.getContext('2d');
-		cacheValid = false;
-	}
-	return true;
+  if (typeof OffscreenCanvas === 'undefined') return false;
+  const dpr = window.devicePixelRatio || 1;
+  const pw = Math.round(width * dpr);
+  const ph = Math.round(height * dpr);
+  if (!offscreenCanvas || offscreenCanvas.width !== pw || offscreenCanvas.height !== ph) {
+    offscreenCanvas = new OffscreenCanvas(pw, ph);
+    offscreenCtx = offscreenCanvas.getContext('2d');
+    cacheValid = false;
+  }
+  return true;
 }
 
 // ============ Main render — scene canvas ============
 
 export function redrawScene() {
-	perfSceneRedraw();
-	const ctx = getCtx();
-	const rect = getCanvasRect();
-	if (!ctx || !rect) return;
+  perfSceneRedraw();
+  const ctx = getCtx();
+  const rect = getCanvasRect();
+  if (!ctx || !rect) return;
 
-	const camera = getCamera();
-	const strokes = getStrokes();
-	const useCache = ensureOffscreen(rect.width, rect.height);
+  const camera = getCamera();
+  const board = getBoard();
+  const objects = board.objects;
+  const useCache = ensureOffscreen(rect.width, rect.height);
 
-	if (useCache) {
-		const dpr = window.devicePixelRatio || 1;
-		const cameraChanged = camera.x !== cachedCamera.x || camera.y !== cachedCamera.y || camera.zoom !== cachedCamera.zoom;
-		if (!cacheValid || cameraChanged || strokes.length !== cachedStrokesLength) {
-			offscreenCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-			offscreenCtx.clearRect(0, 0, rect.width, rect.height);
-			offscreenCtx.translate(-camera.x * camera.zoom, -camera.y * camera.zoom);
-			offscreenCtx.scale(camera.zoom, camera.zoom);
-			for (let i = 0; i < strokes.length; i++) {
-				drawStroke(offscreenCtx, strokes[i], camera);
-			}
-			offscreenCtx.setTransform(1, 0, 0, 1, 0, 0);
-			cachedCamera = { ...camera };
-			cachedStrokesLength = strokes.length;
-			cacheValid = true;
-		}
+  if (useCache) {
+    const dpr = window.devicePixelRatio || 1;
+    const cameraChanged = camera.x !== cachedCamera.x || camera.y !== cachedCamera.y || camera.zoom !== cachedCamera.zoom;
+    if (!cacheValid || cameraChanged || objects.length !== cachedObjectsLength) {
+      offscreenCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      offscreenCtx.clearRect(0, 0, rect.width, rect.height);
+      offscreenCtx.translate(-camera.x * camera.zoom, -camera.y * camera.zoom);
+      offscreenCtx.scale(camera.zoom, camera.zoom);
+      for (const obj of objects) {
+        drawObject(offscreenCtx, obj, camera);
+      }
+      // Render images
+      renderImageObjects(offscreenCtx, camera);
+      offscreenCtx.setTransform(1, 0, 0, 1, 0, 0);
+      cachedCamera = { ...camera };
+      cachedObjectsLength = objects.length;
+      cacheValid = true;
+    }
 
-		ctx.save();
-		ctx.setTransform(1, 0, 0, 1, 0, 0);
-		ctx.clearRect(0, 0, offscreenCanvas.width, offscreenCanvas.height);
-		ctx.drawImage(offscreenCanvas, 0, 0);
-		ctx.restore();
-	} else {
-		ctx.clearRect(0, 0, rect.width, rect.height);
-		ctx.save();
-		ctx.translate(-camera.x * camera.zoom, -camera.y * camera.zoom);
-		ctx.scale(camera.zoom, camera.zoom);
-		for (let i = 0; i < strokes.length; i++) {
-			drawStroke(ctx, strokes[i], camera);
-		}
-		ctx.restore();
-	}
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, offscreenCanvas.width, offscreenCanvas.height);
+    ctx.drawImage(offscreenCanvas, 0, 0);
+    ctx.restore();
+  } else {
+    ctx.clearRect(0, 0, rect.width, rect.height);
+    ctx.save();
+    ctx.translate(-camera.x * camera.zoom, -camera.y * camera.zoom);
+    ctx.scale(camera.zoom, camera.zoom);
+    for (const obj of objects) {
+      drawObject(ctx, obj, camera);
+    }
+    renderImageObjects(ctx, camera);
+    ctx.restore();
+  }
 }
 
 // ============ Live canvas — overlays ============
 
 export function redrawLive() {
-	const liveCtx = getLiveCtx();
-	const rect = getCanvasRect();
-	if (!liveCtx || !rect) return;
+  const liveCtx = getLiveCtx();
+  const rect = getCanvasRect();
+  if (!liveCtx || !rect) return;
 
-	const camera = getCamera();
-	const strokes = getStrokes();
-	const dpr = window.devicePixelRatio || 1;
+  const camera = getCamera();
+  const dpr = window.devicePixelRatio || 1;
 
-	// Clear entire live canvas
-	liveCtx.save();
-	liveCtx.setTransform(1, 0, 0, 1, 0, 0);
-	liveCtx.clearRect(0, 0, rect.width * dpr, rect.height * dpr);
-	liveCtx.restore();
+  // Clear entire live canvas
+  liveCtx.save();
+  liveCtx.setTransform(1, 0, 0, 1, 0, 0);
+  liveCtx.clearRect(0, 0, rect.width * dpr, rect.height * dpr);
+  liveCtx.restore();
 
-	// Draw in-progress stroke
-	const currentStroke = getCurrentStroke();
-	if (currentStroke) {
-		liveCtx.save();
-		liveCtx.translate(-camera.x * camera.zoom, -camera.y * camera.zoom);
-		liveCtx.scale(camera.zoom, camera.zoom);
-		drawStroke(liveCtx, currentStroke, camera);
-		liveCtx.restore();
-	}
+  // Draw selection highlights + anchors for selected objects
+  const selectedIds = getSelectedObjectIds();
+  if (selectedIds.length > 0) {
+    liveCtx.save();
+    liveCtx.translate(-camera.x * camera.zoom, -camera.y * camera.zoom);
+    liveCtx.scale(camera.zoom, camera.zoom);
+    
+    for (const id of selectedIds) {
+      const obj = getObjectById(id);
+      if (obj) {
+        // Draw selection outline
+        drawSelectionOutline(liveCtx, obj, camera);
+        // Draw anchors
+        renderAnchors(liveCtx, obj, camera);
+      }
+    }
+    liveCtx.restore();
+  }
 
-	// Draw selection highlights + anchors
-	const selected = getSelectedStrokes();
-	if (selected.length > 0) {
-		drawSelectionHighlights(liveCtx, strokes, selected, camera);
-		for (const idx of selected) {
-			const stroke = strokes[idx];
-			if (stroke) {
-				renderAnchors(liveCtx, stroke, camera);
-			}
-		}
-	}
-
-	// Draw selection rectangle while dragging
-	if (getIsSelecting() && getSelectionRect()) {
-		drawSelectionRect(liveCtx, getSelectionRect());
-	}
+  // Draw selection rectangle while dragging (from legacy state)
+  // This would need to be migrated to scene state
 }
 
 // ============ Backward-compatible wrapper ============
 
 export function redrawCanvas() {
-	redrawScene();
-	redrawLive();
+  redrawScene();
+  redrawLive();
 }
 
-// ============ Stroke drawing ============
+// ============ Object drawing ============
 
-function getObjectRotation(stroke) {
-	return (stroke.shape && stroke.shape.rotation) || stroke.rotation || 0;
+function getObjectRotation(obj) {
+  return obj.rotation || 0;
 }
 
 function rotatePoint(x, y, cx, cy, angle) {
-	const cos = Math.cos(angle);
-	const sin = Math.sin(angle);
-	const dx = x - cx;
-	const dy = y - cy;
-	return { x: cx + dx * cos - dy * sin, y: cy + dx * sin + dy * cos };
+  const cos = Math.cos(angle);
+  const sin = Math.sin(angle);
+  const dx = x - cx;
+  const dy = y - cy;
+  return { x: cx + dx * cos - dy * sin, y: cy + dx * sin + dy * cos };
 }
 
-export function drawStroke(ctx, stroke, camera) {
-	if (!stroke) return;
+export function drawObject(ctx, obj, camera) {
+  if (!obj) return;
 
-	ctx.strokeStyle = stroke.color || '#000000';
-	ctx.lineWidth = stroke.width || 4;
-	ctx.lineCap = 'round';
-	ctx.lineJoin = 'round';
-	const w = stroke.width || 4;
-	ctx.setLineDash(stroke.dash ? getDashPattern(w) : []);
+  ctx.strokeStyle = obj.color || '#000000';
+  ctx.lineWidth = (obj.width || 4) / camera.zoom; // constant screen width
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  const w = obj.width || 4;
+  ctx.setLineDash(obj.dash ? getDashPattern(w) : []);
 
-	const renderer = stroke.shape && RENDERERS[stroke.shape.type]
-		? RENDERERS[stroke.shape.type]
-		: (stroke.points && stroke.points.length >= 2 ? renderFreehand : null);
-	if (!renderer) return;
+  const renderer = RENDERERS[obj.type];
+  if (!renderer) return;
 
-	// Apply rotation centrally to typed shapes and freehand strokes alike.
-	const rotation = getObjectRotation(stroke);
-	const bounds = rotation !== 0 ? getStrokeBounds(stroke) : null;
-	if (bounds) {
-		const cx = (bounds.minX + bounds.maxX) / 2;
-		const cy = (bounds.minY + bounds.maxY) / 2;
-		ctx.save();
-		ctx.translate(cx, cy);
-		ctx.rotate(rotation);
-		ctx.translate(-cx, -cy);
-		renderer(ctx, stroke);
-		ctx.restore();
-	} else {
-		renderer(ctx, stroke);
-	}
-	ctx.setLineDash([]);
+  // Apply rotation centrally to typed shapes and freehand strokes alike.
+  const rotation = getObjectRotation(obj);
+  const bounds = rotation !== 0 ? getObjectBoundsSchema(obj) : null;
+  if (bounds) {
+    const cx = (bounds.x + bounds.width / 2);
+    const cy = (bounds.y + bounds.height / 2);
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(rotation);
+    ctx.translate(-cx, -cy);
+    renderer(ctx, obj);
+    ctx.restore();
+  } else {
+    renderer(ctx, obj);
+  }
+
+  // Draw fill for closed shapes
+  if (obj.fill && obj.fill !== 'none' && obj.fill !== 'transparent') {
+    if (obj.fill === 'solid') {
+      ctx.fillStyle = obj.color;
+      // Re-run renderer with fill
+      if (bounds) {
+        const cx = (bounds.x + bounds.width / 2);
+        const cy = (bounds.y + bounds.height / 2);
+        ctx.save();
+        ctx.translate(cx, cy);
+        ctx.rotate(rotation);
+        ctx.translate(-cx, -cy);
+        // Render fill path
+        renderFillPath(ctx, obj);
+        ctx.fill();
+        ctx.restore();
+      } else {
+        renderFillPath(ctx, obj);
+        ctx.fill();
+      }
+    }
+  }
+
+  ctx.setLineDash([]);
+}
+
+function renderFillPath(ctx, obj) {
+  switch (obj.type) {
+    case 'circle':
+      ctx.beginPath();
+      ctx.arc(obj.cx, obj.cy, obj.r, 0, Math.PI * 2);
+      break;
+    case 'ellipse':
+      ctx.beginPath();
+      ctx.ellipse(obj.cx, obj.cy, obj.rx, obj.ry, obj.rotation, 0, Math.PI * 2);
+      break;
+    case 'freehand':
+      if (obj.points.length >= 3) {
+        ctx.beginPath();
+        ctx.moveTo(obj.points[0].x, obj.points[0].y);
+        for (let i = 1; i < obj.points.length; i++) {
+          ctx.lineTo(obj.points[i].x, obj.points[i].y);
+        }
+        ctx.closePath();
+      }
+      break;
+    // Other closed shapes would need fill paths
+  }
 }
 
 // ============ Selection rendering ============
 
-function drawSelectionRect(ctx, selectionRect) {
-	if (!selectionRect) return;
-	const x = Math.min(selectionRect.x1, selectionRect.x2);
-	const y = Math.min(selectionRect.y1, selectionRect.y2);
-	const w = Math.abs(selectionRect.x2 - selectionRect.x1);
-	const h = Math.abs(selectionRect.y2 - selectionRect.y1);
+function drawSelectionOutline(ctx, obj, camera) {
+  const bounds = getObjectBoundsSchema(obj);
+  if (!bounds) return;
 
-	ctx.save();
-	ctx.strokeStyle = '#2563eb';
-	ctx.lineWidth = 1;
-	ctx.setLineDash([5, 5]);
-	ctx.strokeRect(x, y, w, h);
-	ctx.fillStyle = 'rgba(37, 99, 235, 0.1)';
-	ctx.fillRect(x, y, w, h);
-	ctx.restore();
+  const padding = 6 / camera.zoom;
+  const rotation = getObjectRotation(obj);
+  const centerX = bounds.x + bounds.width / 2;
+  const centerY = bounds.y + bounds.height / 2;
+
+  ctx.save();
+  if (rotation !== 0) {
+    ctx.translate(centerX, centerY);
+    ctx.rotate(rotation);
+    ctx.translate(-centerX, -centerY);
+  }
+  ctx.strokeStyle = '#2563eb';
+  ctx.lineWidth = 2 / camera.zoom;
+  ctx.setLineDash([4 / camera.zoom, 4 / camera.zoom]);
+  ctx.strokeRect(bounds.x - padding, bounds.y - padding, bounds.width + padding * 2, bounds.height + padding * 2);
+  ctx.restore();
 }
 
-function drawSelectionHighlights(ctx, strokes, selectedStrokes, camera) {
-	for (const idx of selectedStrokes) {
-		const stroke = strokes[idx];
-		if (!stroke) continue;
-		const bounds = getStrokeBounds(stroke);
-		if (!bounds) continue;
+// ============ Legacy stroke bounds (backward compatibility) ============
 
-		const sx = (bounds.minX - camera.x) * camera.zoom;
-		const sy = (bounds.minY - camera.y) * camera.zoom;
-		const sw = (bounds.maxX - bounds.minX) * camera.zoom;
-		const sh = (bounds.maxY - bounds.minY) * camera.zoom;
-		const padding = 6;
-
-		const rotation = getObjectRotation(stroke);
-		const centerSx = sx + sw / 2;
-		const centerSy = sy + sh / 2;
-
-		ctx.save();
-		if (rotation !== 0) {
-			ctx.translate(centerSx, centerSy);
-			ctx.rotate(rotation);
-			ctx.translate(-centerSx, -centerSy);
-		}
-		ctx.strokeStyle = '#2563eb';
-		ctx.lineWidth = 2;
-		ctx.setLineDash([4, 4]);
-		ctx.strokeRect(sx - padding, sy - padding, sw + padding * 2, sh + padding * 2);
-		ctx.restore();
-	}
-}
-
-// ============ Bounds ============
-
+/**
+ * Compute bounding box of a legacy stroke object.
+ * Returns { minX, minY, maxX, maxY } or null if not computable.
+ * Used by property-panel.js for legacy stroke selection.
+ */
 export function getStrokeBounds(stroke) {
-	if (!stroke) return null;
+  if (!stroke || !stroke.shape) {
+    // Freehand stroke
+    if (!stroke.points || stroke.points.length === 0) return null;
+    let minX = stroke.points[0].x, maxX = stroke.points[0].x;
+    let minY = stroke.points[0].y, maxY = stroke.points[0].y;
+    for (const p of stroke.points) {
+      minX = Math.min(minX, p.x); maxX = Math.max(maxX, p.x);
+      minY = Math.min(minY, p.y); maxY = Math.max(maxY, p.y);
+    }
+    return { minX, minY, maxX, maxY };
+  }
 
-	if (stroke.shape) {
-		const s = stroke.shape;
-		switch (s.type) {
-			case 'circle':
-				return { minX: s.cx - s.r, minY: s.cy - s.r, maxX: s.cx + s.r, maxY: s.cy + s.r };
-			case 'ellipse':
-				return { minX: s.cx - s.rx, minY: s.cy - s.ry, maxX: s.cx + s.rx, maxY: s.cy + s.ry };
-			case 'line':
-			case 'arrow':
-				return {
-					minX: Math.min(s.x1, s.x2), minY: Math.min(s.y1, s.y2),
-					maxX: Math.max(s.x1, s.x2), maxY: Math.max(s.y1, s.y2)
-				};
-			case 'axes': {
-				const xPos = s.xPosLen || s.xLen || 120;
-				const xNeg = s.xNegLen || s.xLen || 120;
-				const yPos = s.yPosLen || s.yLen || 120;
-				const yNeg = s.yNegLen || s.yLen || 120;
-				return {
-					minX: s.ox - xNeg, minY: s.oy - yNeg,
-					maxX: s.ox + xPos, maxY: s.oy + yPos
-				};
-			}
-			case 'square': {
-				const half = s.size / 2;
-				return { minX: s.cx - half, minY: s.cy - half, maxX: s.cx + half, maxY: s.cy + half };
-			}
-			case 'rectangle':
-				return { minX: s.cx - s.w / 2, minY: s.cy - s.h / 2, maxX: s.cx + s.w / 2, maxY: s.cy + s.h / 2 };
-			case 'triangle':
-				return {
-					minX: Math.min(s.x1, s.x2, s.x3), minY: Math.min(s.y1, s.y2, s.y3),
-					maxX: Math.max(s.x1, s.x2, s.x3), maxY: Math.max(s.y1, s.y2, s.y3)
-				};
-			case 'parabola': {
-				// Compute actual y range from parametric
-				const yVertex = s.k;
-				const yLeft = s.a * (s.xMin - s.h) ** 2 + s.k;
-				const yRight = s.a * (s.xMax - s.h) ** 2 + s.k;
-				const yAll = [yVertex, yLeft, yRight];
-				return {
-					minX: s.xMin, maxX: s.xMax,
-					minY: Math.min(...yAll), maxY: Math.max(...yAll)
-				};
-			}
-			case 'sine':
-			case 'cosine':
-				return {
-					minX: s.xMin, maxX: s.xMax,
-					minY: s.D - Math.abs(s.A), maxY: s.D + Math.abs(s.A)
-				};
-			case 'hyperbola': {
-				const yAtLeft = s.b * Math.sqrt(Math.max(0, (s.xMin - s.h) ** 2 / (s.a * s.a) - 1));
-				const yAtRight = s.b * Math.sqrt(Math.max(0, (s.xMax - s.h) ** 2 / (s.a * s.a) - 1));
-				const yExt = Math.max(yAtLeft, yAtRight);
-				return { minX: s.xMin, maxX: s.xMax, minY: s.k - yExt, maxY: s.k + yExt };
-			}
-
-		}
-	}
-
-	if (!stroke.points || stroke.points.length === 0) return null;
-	return getBounds(stroke.points);
+  const shape = stroke.shape;
+  switch (shape.type) {
+    case 'circle':
+      return { minX: shape.cx - shape.r, minY: shape.cy - shape.r, maxX: shape.cx + shape.r, maxY: shape.cy + shape.r };
+    case 'ellipse': {
+      const cos = Math.cos(shape.rotation || 0);
+      const sin = Math.sin(shape.rotation || 0);
+      const w = shape.rx * Math.abs(cos) + shape.ry * Math.abs(sin);
+      const h = shape.rx * Math.abs(sin) + shape.ry * Math.abs(cos);
+      return { minX: shape.cx - w, minY: shape.cy - h, maxX: shape.cx + w, maxY: shape.cy + h };
+    }
+    case 'line':
+      return { minX: Math.min(shape.x1, shape.x2), minY: Math.min(shape.y1, shape.y2), maxX: Math.max(shape.x1, shape.x2), maxY: Math.max(shape.y1, shape.y2) };
+    case 'parabola': {
+      const ys = [shape.k, shape.a * (shape.xMin - shape.h) ** 2 + shape.k, shape.a * (shape.xMax - shape.h) ** 2 + shape.k];
+      const minY = Math.min(...ys), maxY = Math.max(...ys);
+      return { minX: Math.min(shape.xMin, shape.xMax), minY, maxX: Math.max(shape.xMin, shape.xMax), maxY };
+    }
+    case 'sine':
+    case 'cosine': {
+      const amp = Math.abs(shape.A);
+      return { minX: Math.min(shape.xMin, shape.xMax), minY: shape.D - amp, maxX: Math.max(shape.xMin, shape.xMax), maxY: shape.D + amp };
+    }
+    case 'arrow':
+      return { minX: Math.min(shape.x1, shape.x2), minY: Math.min(shape.y1, shape.y2), maxX: Math.max(shape.x1, shape.x2), maxY: Math.max(shape.y1, shape.y2) };
+    case 'axes':
+      return { minX: shape.ox - shape.xLen, minY: shape.oy - shape.yLen, maxX: shape.ox + shape.xLen, maxY: shape.oy + shape.yLen };
+    case 'image':
+      return { minX: shape.x, minY: shape.y, maxX: shape.x + shape.width, maxY: shape.y + shape.height };
+    default:
+      return null;
+  }
 }
 
-// ============ Hit testing ============
+// ============ Backward-compatible exports ============
 
-export function isPointNearStroke(pos, stroke, threshold = 15) {
-	if (!stroke) return false;
+/**
+ * Draw a legacy stroke object (used by recording, pen tool live preview).
+ * This is an alias for renderFreehand with legacy stroke format.
+ */
+export function drawStroke(ctx, stroke, camera) {
+  if (!stroke || !stroke.points || stroke.points.length < 2) return;
 
-	// Shape equations and freehand points are stored before rotation. Transform
-	// the pointer back into that coordinate system before doing any hit test.
-	const rotation = getObjectRotation(stroke);
-	if (rotation !== 0) {
-		const bounds = getStrokeBounds(stroke);
-		if (bounds) {
-			pos = rotatePoint(
-				pos.x, pos.y,
-				(bounds.minX + bounds.maxX) / 2,
-				(bounds.minY + bounds.maxY) / 2,
-				-rotation
-			);
-		}
-	}
+  ctx.strokeStyle = stroke.color;
+  ctx.lineWidth = (stroke.width || 4) / camera.zoom;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  if (stroke.dash) {
+    ctx.setLineDash(getDashPattern(stroke.width || 4));
+  } else {
+    ctx.setLineDash([]);
+  }
 
-	if (stroke.shape) {
-		const s = stroke.shape;
-		const half = threshold + stroke.width / 2;
-		switch (s.type) {
-			case 'circle': {
-				const dist = Math.hypot(pos.x - s.cx, pos.y - s.cy);
-				return Math.abs(dist - s.r) < half;
-			}
-			case 'line':
-			case 'arrow':
-				return pointToSegmentDistance(pos, { x: s.x1, y: s.y1 }, { x: s.x2, y: s.y2 }) < half;
-			case 'ellipse': {
-				const dx = pos.x - s.cx, dy = pos.y - s.cy;
-				const norm = Math.sqrt((dx * dx) / (s.rx * s.rx) + (dy * dy) / (s.ry * s.ry));
-				return Math.abs(norm - 1) * Math.min(s.rx, s.ry) < half;
-			}
-			case 'axes': {
-				const xP = s.xPosLen || s.xLen || 120, xN = s.xNegLen || s.xLen || 120;
-				const yP = s.yPosLen || s.yLen || 120, yN = s.yNegLen || s.yLen || 120;
-				if (pos.y >= s.oy - half && pos.y <= s.oy + half && pos.x >= s.ox - xN - half && pos.x <= s.ox + xP + half) return true;
-				if (pos.x >= s.ox - half && pos.x <= s.ox + half && pos.y >= s.oy - yN - half && pos.y <= s.oy + yP + half) return true;
-				return false;
-			}
-			case 'square': {
-				const sz = s.size / 2;
-				const l = s.cx - sz, r = s.cx + sz, t = s.cy - sz, b = s.cy + sz;
-				if (pos.x >= l - half && pos.x <= r + half && Math.abs(pos.y - t) < half) return true;
-				if (pos.x >= l - half && pos.x <= r + half && Math.abs(pos.y - b) < half) return true;
-				if (pos.y >= t - half && pos.y <= b + half && Math.abs(pos.x - l) < half) return true;
-				if (pos.y >= t - half && pos.y <= b + half && Math.abs(pos.x - r) < half) return true;
-				return false;
-			}
-			case 'rectangle': {
-				const rl = s.cx - s.w / 2, rr = s.cx + s.w / 2, rt = s.cy - s.h / 2, rb = s.cy + s.h / 2;
-				if (pos.x >= rl - half && pos.x <= rr + half && Math.abs(pos.y - rt) < half) return true;
-				if (pos.x >= rl - half && pos.x <= rr + half && Math.abs(pos.y - rb) < half) return true;
-				if (pos.y >= rt - half && pos.y <= rb + half && Math.abs(pos.x - rl) < half) return true;
-				if (pos.y >= rt - half && pos.y <= rb + half && Math.abs(pos.x - rr) < half) return true;
-				return false;
-			}
-			case 'triangle': {
-				if (pointToSegmentDistance(pos, { x: s.x1, y: s.y1 }, { x: s.x2, y: s.y2 }) < half) return true;
-				if (pointToSegmentDistance(pos, { x: s.x2, y: s.y2 }, { x: s.x3, y: s.y3 }) < half) return true;
-				if (pointToSegmentDistance(pos, { x: s.x3, y: s.y3 }, { x: s.x1, y: s.y1 }) < half) return true;
-				return false;
-			}
-			case 'parabola':
-				return isPointNearParabola(pos, stroke, threshold);
-			case 'sine':
-			case 'cosine':
-				return isPointNearSine(pos, stroke, threshold);
-			case 'hyperbola':
-				return isPointNearHyperbola(pos, stroke, threshold);
-		}
-	}
+  const points = stroke.points;
+  ctx.beginPath();
+  ctx.moveTo(points[0].x, points[0].y);
 
-	if (!stroke.points || stroke.points.length < 2) return false;
-	return pointToPolylineDistance(pos, stroke.points) < threshold + stroke.width / 2;
+  // Smooth curve through points
+  for (let i = 1; i < points.length - 1; i++) {
+    const xc = (points[i].x + points[i + 1].x) / 2;
+    const yc = (points[i].y + points[i + 1].y) / 2;
+    ctx.quadraticCurveTo(points[i].x, points[i].y, xc, yc);
+  }
+
+  // Last point
+  if (points.length > 1) {
+    const last = points[points.length - 1];
+    ctx.lineTo(last.x, last.y);
+  }
+
+  ctx.stroke();
+  ctx.setLineDash([]);
 }
+
+// Re-export getDashPattern from freehand for backward compatibility
+export { getDashPattern };
+
+// Re-export getObjectBounds from schema for backward compatibility
+export { getObjectBoundsSchema as getObjectBounds };
+
+// Re-export isPointNearObject from schema for backward compatibility
+export { isPointNearObjectSchema as isPointNearObject };
+

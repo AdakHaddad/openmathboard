@@ -63,6 +63,10 @@ export const TRANSLATIONS = {
 		copyToClipboard: 'Copy to Clipboard',
 		saveImage: 'Save Image',
 
+		// Board file operations
+		saveBoard: 'Save Board',
+		loadBoard: 'Load Board',
+
 		// Colors
 		colorBlack: 'Black',
 		colorBlue: 'Blue',
@@ -217,6 +221,10 @@ export const TRANSLATIONS = {
 		clearCanvas: '清除画布',
 		copyToClipboard: '复制到剪贴板',
 		saveImage: '保存图片',
+
+		// 画板文件操作
+		saveBoard: '保存画板',
+		loadBoard: '加载画板',
 
 		// Colors
 		colorBlack: '黑色',

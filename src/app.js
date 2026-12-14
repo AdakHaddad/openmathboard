@@ -34,10 +34,11 @@ import { setupWheelZoom, setupPinchZoom, setupSpacebarPan } from './canvas/camer
 import { initPropertyPanel } from './ui/property-panel.js';
 import { initConversionPopup } from './ui/conversion.js';
 import { initShapePalette } from './ui/palette.js';
-import { initRecording } from './ui/recording.js';
+import { initRecording } from './ui/recording/index.js';
 import { initSaveStatus } from './ui/save-status.js';
 import { loadState, setupPersistenceLifecycle } from './core/persistence.js';
 import { initTelemetry } from './core/telemetry.js';
+import { initBoardManager } from './ui/board-manager.js';
 
 // ============ Initialize i18n ============
 initI18n({
@@ -80,6 +81,10 @@ function init() {
 		clearBtn: document.getElementById('clearBtn'),
 		copyBtn: document.getElementById('copyBtn'),
 		saveBtn: document.getElementById('saveBtn'),
+		// Desktop toolbar - board file ops
+		saveBoardBtn: document.getElementById('saveBoardBtn'),
+		loadBoardBtn: document.getElementById('loadBoardBtn'),
+		boardFileInput: document.getElementById('boardFileInput'),
 		// Hamburger menu
 		menuBtn: document.getElementById('menuBtn'),
 		menuDropdown: document.getElementById('menuDropdown'),
@@ -141,6 +146,9 @@ function init() {
 
 	// Initial state
 	setTool(TOOLS.PEN);
+
+	// Initialize board manager
+	initBoardManager();
 
 	// Load saved state, then save initial history
 	loadState();
